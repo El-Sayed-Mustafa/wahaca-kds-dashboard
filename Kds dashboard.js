@@ -137,7 +137,7 @@ function dbBuildOne_(def) {
 
     if (def.percent || def.bands) dbWriteColourControl_(dash, def);
 
-    var src = ds.getRange(1, 1, ds.getLastRow(), def.headers.length);
+    var src = ds.getRange(1, 1, ds.getLastRow(), dbSnapCols_(def));
     dbMakePivot_(dash, ds, def);
     dbAddSlicers_(dash, src, def);
     dbStyleFull_(dash, def);
@@ -160,7 +160,7 @@ function dbRefreshOne_(ss, def) {
     var count = dbWriteSnapshot_(ss, def);
     if (!count) { dbLog_('No data in ' + def.sourceSheet + '; skipping ' + def.title + '.'); return null; }
     ds = ss.getSheetByName(def.dataTab);
-    var src = ds.getRange(1, 1, ds.getLastRow(), def.headers.length);
+    var src = ds.getRange(1, 1, ds.getLastRow(), dbSnapCols_(def));
 
     // Re-point the pivot to the (possibly resized) data, keeping the tab's formatting/slicers.
     dbDropPivots_(dash);
@@ -185,10 +185,12 @@ function dbWriteSnapshot_(ss, def) {
   var srcSheet = srcSS.getSheetByName(def.sourceSheet);
   if (!srcSheet || srcSheet.getLastRow() < 2) return 0;
 
-  var nCols = def.headers.length;
+  var nCols = dbSnapCols_(def);
   var values = srcSheet.getRange(1, 1, srcSheet.getLastRow(), nCols).getValues();
   var pwCol = def.headers.indexOf('Period_Week'), dayCol = def.headers.indexOf('Day_Name'), dateCol = def.headers.indexOf('Date');
+  var lblCol = def.headers.indexOf('Period_Week_Label');
   for (var i = 1; i < values.length; i++) {
+    if (lblCol >= 0) values[i][lblCol] = ''; // long text no pivot or slicer uses - kept as a column so nothing shifts
     if (DASH_DAY_LABELLED && dayCol >= 0) values[i][dayCol] = dbDayLabel_(values[i][dayCol]);
     if (pwCol >= 0) {
       var lbl = DASH_PAD_PERIOD ? dbPadPeriod_(values[i][pwCol]) : String(values[i][pwCol]);
@@ -203,6 +205,7 @@ function dbWriteSnapshot_(ss, def) {
   if (maxR > nRows) ds.deleteRows(nRows + 1, maxR - nRows);
   else if (maxR < nRows) ds.insertRowsAfter(maxR, nRows - maxR);
   if (ds.getMaxColumns() < nCols) ds.insertColumnsAfter(ds.getMaxColumns(), nCols - ds.getMaxColumns());
+  else if (ds.getMaxColumns() > nCols) ds.deleteColumns(nCols + 1, ds.getMaxColumns() - nCols); // drops the old Source File columns once
 
   ds.getRange(1, 1, nRows, nCols).clearContent();
   for (var r = 0; r < nRows; r += DASH_CHUNK) {
@@ -216,7 +219,7 @@ function dbWriteSnapshot_(ss, def) {
 /* ============================== PIVOT ============================== */
 
 function dbMakePivot_(dash, ds, def) {
-  var src = ds.getRange(1, 1, ds.getLastRow(), def.headers.length);
+  var src = ds.getRange(1, 1, ds.getLastRow(), dbSnapCols_(def));
   var pivot = dash.getRange(8, 1).createPivotTable(src);
   def.rows.forEach(function (f) { pivot.addRowGroup(dbCol_(def, f)).sortAscending(); });
   def.cols.forEach(function (f, i) {
@@ -390,6 +393,15 @@ function dbMain_() {
   return (ss && ss.getId() === DASH_MAIN_ID) ? ss : SpreadsheetApp.openById(DASH_MAIN_ID);
 }
 function dbCol_(def, field) { return def.headers.indexOf(field) + 1; }
+// The snapshot tabs sit in the main workbook, which is what people have open. The trailing Source File
+// ID / Name columns (and the period label) were the longest text in them and nothing on the dashboards
+// reads them, so they are left out: about half the data, and a quicker refresh, for the same pivots.
+// They are trailing columns, so every pivot and slicer column number stays where it was.
+function dbSnapCols_(def) {
+  var n = def.headers.length;
+  while (n > 1 && /^Source File/.test(def.headers[n - 1])) n--;
+  return n;
+}
 function dbLog_(message) {
   try { var sh = dbMain_().getSheetByName('Logs'); if (sh) sh.appendRow([new Date(), 'DASH', message]); } catch (e) {}
   Logger.log('DASH: ' + message);

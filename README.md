@@ -155,8 +155,9 @@ sequenceDiagram
 Two design choices drive the whole shape of the system.
 
 **Summaries live in their own spreadsheets, not the control workbook.** Times, Red Ticket and Range
-each get a dedicated file. The control workbook stays small and quick to open, and no single file
-runs into cell limits as the estate accumulates years of data.
+each get a dedicated file (the heatmap's `Hourly_Summary` sits in the Times file). The control workbook
+stays small and quick to open, and no single file runs into cell limits as the estate accumulates years
+of data. The pivot snapshot tabs copy only the columns the dashboards use.
 
 **The browser does the filtering, not the server.** One server call ships an entire period; Location,
 Screen and Day filters then run client-side against data already in memory. Changing a filter is
@@ -277,7 +278,9 @@ entered before the current structure keeps working.
 **Passmaster range %** — share of order groups where the gap between the first and last dish reaching
 the pass exceeded 8 minutes. Tickets are grouped by check, then split into separate order groups when
 more than a minute passes between fires, so a table that orders again later is not counted as one
-badly-spread order.
+badly-spread order. Tickets bumped in 2 minutes or less (a guacamole starter, say) are grouped on their
+own first, so a quick dish fired with the mains does not stretch the mains' range. Exactly 8 minutes
+counts as in tolerance; the Passmaster expo screen and Bar are left out.
 
 **Average prep time** — volume-weighted mean duration. Bar and Passmaster are excluded, since they
 measure something different from a cooking screen.

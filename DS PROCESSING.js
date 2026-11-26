@@ -148,9 +148,10 @@ var HEADERS = {
 var DEFAULT_SETTINGS = [
   ['Dinner_Cutoff_Time', '17:00'], ['Min_Start_Time', '11:30'],
   ['Range_Tolerance_Minutes', 8], ['Order_Group_Gap_Minutes', 1],
-  // Delivery tickets bumped faster than this are left out of Passmaster range grouping - e.g. the
-  // guacamole pot on Deliveroo is made and bumped straight away, which stretched every delivery group.
-  ['Delivery_Quick_Bump_Minutes', 2],
+  // Tickets bumped in this many minutes or less (e.g. a guacamole starter) form their own order group
+  // instead of joining the mains fired in the same minute - one quick dish next to 12-minute tacos
+  // otherwise reads as an 11-minute range. Applies to dine-in and delivery alike.
+  ['Quick_Bump_Minutes', 2],
   ['Bar_Tolerance_Minutes', 5], ['Mains_Tolerance_Minutes', 15], ['Passmaster_Tolerance_Minutes', 2],
   ['Salad_Tolerance_Minutes', 15], ['Street_Tolerance_Minutes', 15],
   ['Green_Threshold', 0.10], ['Yellow_Threshold', 0.20], ['Red_Threshold', 0.30],
@@ -433,11 +434,17 @@ function setupKDSWorkbook() {
   var settingsSh = ss.getSheetByName(SHEETS.SETTINGS);
   if (settingsSh.getLastRow() < 2) settingsSh.getRange(2, 1, DEFAULT_SETTINGS.length, 2).setValues(DEFAULT_SETTINGS);
   else {
-    // Settings added after the workbook was set up (Excluded_Tables, Delivery_Quick_Bump_Minutes)
+    // Settings added after the workbook was set up (Excluded_Tables, Quick_Bump_Minutes)
     // never appeared, because defaults were only written into an empty tab. Append just the missing
     // ones so they are visible and editable; existing rows and values are left untouched.
-    var have = {};
-    settingsSh.getRange(2, 1, settingsSh.getLastRow() - 1, 1).getValues().forEach(function (r) { have[String(r[0]).trim()] = 1; });
+    var have = {}, keys = settingsSh.getRange(2, 1, settingsSh.getLastRow() - 1, 1).getValues();
+    keys.forEach(function (r) { have[String(r[0]).trim()] = 1; });
+    // The delivery-only quick-bump rule now covers dine-in too: rename its row, keeping the value.
+    if (have['Delivery_Quick_Bump_Minutes'] && !have['Quick_Bump_Minutes']) {
+      for (var ki = 0; ki < keys.length; ki++) if (String(keys[ki][0]).trim() === 'Delivery_Quick_Bump_Minutes') {
+        settingsSh.getRange(ki + 2, 1).setValue('Quick_Bump_Minutes'); have['Quick_Bump_Minutes'] = 1; break;
+      }
+    }
     var add = DEFAULT_SETTINGS.filter(function (kv) { return !have[kv[0]]; });
     if (add.length) settingsSh.getRange(settingsSh.getLastRow() + 1, 1, add.length, 2).setValues(add);
   }
@@ -470,7 +477,7 @@ function setupKDSWorkbook() {
 // It ran at the start of EVERY refresh - and every continuation of a rebuild - adding load to the
 // main workbook each time. Now it runs once per SETUP_VER (or if a core tab is missing); bump the
 // version when the setup itself changes, e.g. new period-week anchors.
-var SETUP_VER = '4'; // 4: append settings added since setup
+var SETUP_VER = '5'; // 4: append settings added since setup; 5: Delivery_Quick_Bump_Minutes -> Quick_Bump_Minutes
 function ensureWorkbook_() {
   var props = PropertiesService.getScriptProperties(), ss = getSpreadsheet_();
   var missing = [SHEETS.SETTINGS, SHEETS.PERIOD_WEEK, SHEETS.STATION_MAP, SHEETS.PROCESSED_FILES, SHEETS.LOGS]
@@ -584,7 +591,7 @@ function getSettings_() {
     dinnerCutoffMinutes: parseTimeToMinutes_(map['Dinner_Cutoff_Time'], 17 * 60),
     minStartMinutes:     parseTimeToMinutes_(map['Min_Start_Time'], 11 * 60 + 30),
     rangeToleranceMinutes:  num('Range_Tolerance_Minutes', 8),
-    deliveryQuickBumpMinutes: num('Delivery_Quick_Bump_Minutes', 2),
+    quickBumpMinutes:       num('Quick_Bump_Minutes', num('Delivery_Quick_Bump_Minutes', 2)),
     orderGroupGapMinutes:   num('Order_Group_Gap_Minutes', 1),
     toleranceByScreen: { Bar: num('Bar_Tolerance_Minutes', 5), Mains: num('Mains_Tolerance_Minutes', 15), Passmaster: num('Passmaster_Tolerance_Minutes', 2), Salad: num('Salad_Tolerance_Minutes', 15), Street: num('Street_Tolerance_Minutes', 15) },
     greenThreshold: num('Green_Threshold', 0.10), yellowThreshold: num('Yellow_Threshold', 0.20), redThreshold: num('Red_Threshold', 0.30),
@@ -910,31 +917,34 @@ function buildRangeOutputs_(rows, settings, fileId, fileName, forceDetail) {
   // Passmaster range measures how tightly the KITCHEN screens land an order. Bar is separate, and the
   // Passmaster screen is the expo - it bumps once the dishes are already at the pass, so counting it
   // stretched the range, and expo-only tickets formed empty 0-minute groups that padded the total.
-  var quick = settings.deliveryQuickBumpMinutes;
   for (var i = 0; i < rows.length; i++) {
     var rw0 = rows[i];
     if (RANGE_EXCLUDED_SCREENS[rw0.screen] || !rw0.check) continue;
-    // Delivery only: dine-in is coursed and the gap rule already splits it correctly.
-    if (quick > 0 && rw0.duration < quick && pmIsDelivery_(rw0.station)) continue;
     rr.push(rw0);
   }
-  rr.sort(function (a, b) { return cmp_(a.location, b.location) || cmp_(a.check, b.check) || cmp_(a.dateKey, b.dateKey) || (a.fired - b.fired) || (a.fulfilled - b.fulfilled); });
+  // Quick bumps (a guacamole starter made in a minute) are fired in the same minute as the mains, so
+  // the gap rule alone put them in the mains' group and their early bump set the range. They are
+  // grouped on their own first, with the same gap rule among themselves; the rest group as before.
+  function quickOf(r) { return isQuickBump_(r.duration, settings) ? 0 : 1; }
+  rr.sort(function (a, b) { return cmp_(a.location, b.location) || cmp_(a.check, b.check) || cmp_(a.dateKey, b.dateKey) || (quickOf(a) - quickOf(b)) || (a.fired - b.fired) || (a.fulfilled - b.fulfilled); });
 
-  var detail = [], lastKey = null, prevFired = null, og = 0;
+  var detail = [], lastKey = null, lastQuick = null, prevFired = null, og = 0;
   for (var j = 0; j < rr.length; j++) {
-    var r = rr[j];
+    var r = rr[j], q = quickOf(r) === 0;
     var gk = r.location + '|' + r.check + '|' + r.dateKey;
     var previousFired, gapMin;
     if (gk !== lastKey) { lastKey = gk; og = 1; previousFired = null; gapMin = ''; }
+    else if (q !== lastQuick) { og++; previousFired = null; gapMin = ''; } // quick bumps end; the main groups start
     else { previousFired = prevFired; gapMin = (r.fired.getTime() - prevFired.getTime()) / 60000; if (gapMin > gap) og++; }
-    detail.push({ r: r, previousFired: previousFired, gapMinutes: (gapMin === '' ? '' : round1_(gapMin)), orderGroup: og, groupKey: gk + '|' + og });
+    lastQuick = q;
+    detail.push({ r: r, previousFired: previousFired, gapMinutes: (gapMin === '' ? '' : round1_(gapMin)), orderGroup: og, groupKey: gk + '|' + og, quick: q });
     prevFired = r.fired;
   }
 
   var groups = {};
   for (var d = 0; d < detail.length; d++) {
     var dd = detail[d], rw = dd.r, g = groups[dd.groupKey];
-    if (!g) g = groups[dd.groupKey] = { loc: rw.location, dateKey: rw.dateKey, date: rw.date, pw: rw.pw, pwOrder: rw.pwOrder, pwLabel: rw.pwLabel, dayName: rw.dayName, dayOrder: rw.dayOrder, minFired: rw.fired, minFulf: rw.fulfilled, maxFulf: rw.fulfilled, count: 0, screens: {} };
+    if (!g) g = groups[dd.groupKey] = { loc: rw.location, dateKey: rw.dateKey, date: rw.date, pw: rw.pw, pwOrder: rw.pwOrder, pwLabel: rw.pwLabel, dayName: rw.dayName, dayOrder: rw.dayOrder, minFired: rw.fired, minFulf: rw.fulfilled, maxFulf: rw.fulfilled, count: 0, screens: {}, quick: dd.quick };
     g.count++;
     if (rw.fired < g.minFired) g.minFired = rw.fired;
     if (rw.fulfilled < g.minFulf) g.minFulf = rw.fulfilled;
@@ -963,6 +973,12 @@ function buildRangeOutputs_(rows, settings, fileId, fileName, forceDetail) {
   // groups is returned so the Passmaster extract can show the grouping the metric actually used,
   // rather than a second implementation of it that could drift.
   return { summaryRows: summaryRows, detailRows: detailRows, groups: groups, detail: detail };
+}
+
+// Whole-minute timestamps, so "2 min or less" is 0, 1 or 2. A setting of 0 turns the rule off.
+function isQuickBump_(durationMin, settings) {
+  var q = settings.quickBumpMinutes;
+  return q > 0 && typeof durationMin === 'number' && durationMin <= q + 1e-9;
 }
 
 /* ============================== LOGGING & UTILITIES ============================== */
@@ -1268,6 +1284,9 @@ function pmGroupKeyOfDetail_(d) {
 }
 
 var PM_CHECK_SHEET = 'Passmaster_Check';
+var PM_QUICK_TAG = ' · quick';  // appended to Type for quick-bump groups and tickets
+var PM_RED_TICKET_MIN = 15;     // ticket times at or above this are shaded red on Passmaster_Tickets
+function pmChannelOf_(type) { return String(type).indexOf('Delivery') === 0 ? 'Delivery' : 'Dine-in'; }
 var PM_MIN_GROUPS_FOR_AUTO = 40; // ignore tiny samples when auto-picking the "bad busy day"
 
 function exportPassmasterGroups() {
@@ -1318,7 +1337,7 @@ function exportPassmasterGroups() {
       n++;
       // Location/date/shift are fixed for the whole extract and live in the header block, so the
       // rows carry only what varies. Times are times - the date is already stated above.
-      groupRows.push([parts[1], Number(parts[3]) || parts[3], delByGroup[k] ? 'Delivery' : 'Dine-in',
+      groupRows.push([parts[1], Number(parts[3]) || parts[3], (delByGroup[k] ? 'Delivery' : 'Dine-in') + (g.quick ? PM_QUICK_TAG : ''),
         g.minFired, g.minFulf, g.maxFulf,
         round1_(g.rangeDuration), g.over5 ? 'OVER' : 'ok', g.count, g.screenCount, g.screensStr, f.getName()]);
     });
@@ -1326,7 +1345,7 @@ function exportPassmasterGroups() {
     (res.rangeDetailRows || []).forEach(function (d) {
       if (!keep(d[0], d[1], d[2])) return;
       var dur = (d[9] instanceof Date && d[8] instanceof Date) ? round1_((d[9].getTime() - d[8].getTime()) / 60000) : '';
-      ticketRows.push([d[3], d[4], d[5], pmIsDelivery_(d[6]) ? 'Delivery' : 'Dine-in', d[6], d[7],
+      ticketRows.push([d[3], d[4], d[5], (pmIsDelivery_(d[6]) ? 'Delivery' : 'Dine-in') + (isQuickBump_(dur, settings) ? PM_QUICK_TAG : ''), d[6], d[7],
         d[8], d[9], d[10], d[11], dur, d[15], d[16] ? 'OVER' : 'ok', f.getName()]);
     });
 
@@ -1343,7 +1362,7 @@ function exportPassmasterGroups() {
   // Split the headline by channel - this is the comparison that shows whether delivery is what is
   // holding the metric red.
   var split = { Delivery: { n: 0, over: 0 }, 'Dine-in': { n: 0, over: 0 } };
-  groupRows.forEach(function (r) { var b = split[r[2]]; if (!b) return; b.n++; if (r[7] === 'OVER') b.over++; });
+  groupRows.forEach(function (r) { var b = split[pmChannelOf_(r[2])]; if (!b) return; b.n++; if (r[7] === 'OVER') b.over++; });
   target.split = split;
   var pct = groupRows.length ? over / groupRows.length : 0;
 
@@ -1626,7 +1645,8 @@ function pmWriteGroups_(ss, rows, target, settings, over, pct) {
     ['Result', rows.length + ' order groups  ·  ' + over + ' over  ·  ' + (pct * 100).toFixed(1) + '% Passmaster range'],
     ['By channel', 'Delivery ' + pctOf(sp.Delivery) + '      Dine-in ' + pctOf(sp['Dine-in'])],
     ['Tolerance', settings.rangeToleranceMinutes + ' min — a group is OVER only above this (exactly ' + settings.rangeToleranceMinutes + ' min is in tolerance)'],
-    ['Left out', 'delivery tickets bumped in under ' + settings.deliveryQuickBumpMinutes + ' min (e.g. guacamole pots), and the Passmaster expo screen'],
+    ['Quick bumps', 'tickets bumped in ' + settings.quickBumpMinutes + ' min or less (e.g. guacamole) form their own group, shown first and marked "quick"'],
+    ['Left out', 'the Passmaster expo screen'],
     ['Grouping', 'a new order group starts after a ' + settings.orderGroupGapMinutes + ' min gap between fires on the same check'],
     ['Source', (target.sourceFiles || []).join('   |   ') + ((target.skippedFiles || []).length ? '    SKIPPED: ' + target.skippedFiles.join(', ') : '')]
   ]);
@@ -1647,7 +1667,7 @@ function pmWriteGroups_(ss, rows, target, settings, over, pct) {
   } else {
     sh.getRange(r0 + 1, 1).setValue('No order groups found for this selection.').setFontStyle('italic').setFontColor('#9aa0a6');
   }
-  [70, 90, 80, 95, 100, 100, 85, 70, 70, 80, 190, 240].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  [70, 90, 115, 95, 100, 100, 85, 70, 70, 80, 190, 240].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   sh.setFrozenRows(r0);
 }
 
@@ -1660,7 +1680,8 @@ function pmWriteTickets_(ss, rows, target, settings) {
     ['Rows', rows.length + ' tickets'],
     ['Read Gap as', 'time since the previous fire on the same check — above ' + settings.orderGroupGapMinutes + ' min a NEW order group starts'],
     ['Read Group Range as', 'the spread of the whole group this ticket belongs to, repeated on each of its rows'],
-    ['Type', 'taken from the station name — "Del" marks a delivery order']
+    ['Type', 'taken from the station name — "Del" marks a delivery order; "quick" = bumped in ' + settings.quickBumpMinutes + ' min or less, grouped on its own'],
+    ['Ticket (min)', PM_RED_TICKET_MIN + ' min or more is shaded red']
   ]);
   var r0 = pmHeaderRow_(sh, hdr);
   if (rows.length) {
@@ -1675,6 +1696,10 @@ function pmWriteTickets_(ss, rows, target, settings) {
       pmOverRule_(sh.getRange(r0 + 1, 13, rows.length, 1)),
       pmOkRule_(sh.getRange(r0 + 1, 13, rows.length, 1)),
       pmChannelRule_(sh.getRange(r0 + 1, 4, rows.length, 1)),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenNumberGreaterThanOrEqualTo(PM_RED_TICKET_MIN)
+        .setBackground(DASH_RED_BG).setFontColor('#a50e0e').setBold(true)
+        .setRanges([sh.getRange(r0 + 1, 11, rows.length, 1)]).build(),
       // The gap is the mechanism people are trying to understand, so make the splits obvious.
       SpreadsheetApp.newConditionalFormatRule()
         .whenNumberGreaterThan(settings.orderGroupGapMinutes)
@@ -1685,7 +1710,7 @@ function pmWriteTickets_(ss, rows, target, settings) {
   } else {
     sh.getRange(r0 + 1, 1).setValue('No tickets found for this selection.').setFontStyle('italic').setFontColor('#9aa0a6');
   }
-  [70, 60, 85, 80, 150, 90, 85, 85, 100, 80, 85, 115, 95, 240].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  [70, 60, 85, 115, 150, 90, 85, 85, 100, 80, 85, 115, 95, 240].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   sh.setFrozenRows(r0);
 }
 
@@ -1766,7 +1791,7 @@ function pmOkRule_(rng) {
     .setBackground(DASH_GREEN_BG).setFontColor('#137333').setRanges([rng]).build();
 }
 function pmChannelRule_(rng) {
-  return SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('Delivery')
+  return SpreadsheetApp.newConditionalFormatRule().whenTextStartsWith('Delivery')
     .setBackground('#ede7f6').setFontColor('#4527a0').setBold(true).setRanges([rng]).build();
 }
 // Green at zero, amber at the tolerance, red at twice it - severity readable at a glance.

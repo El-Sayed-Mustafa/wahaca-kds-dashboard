@@ -490,7 +490,29 @@ function rankColumn_(items, valueFn, higherIsBetter) {
  * tolerance-for-screen (identical to the Red-ticket rule). Run once, then add a
  * daily trigger. Keep the cleaning below in sync with processCsvFile_.
  */
+// Hourly_Summary (~50k rows) only feeds the web heatmap, yet it sat in the main workbook, so every
+// heatmap rebuild rewrote it under whoever had the sheet open. It moves into the Times summary file -
+// already a data-only file, so no new file (and no new owner) appears in the folder. The current
+// rows are copied across first, so the heatmap never goes blank during the move.
+function moveHourlyOutOfMain_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('HOURLY_SS_ID')) return;
+  var main = SpreadsheetApp.openById(CONFIG.HOURLY.id), old = main.getSheetByName(CONFIG.HOURLY.sheet);
+  var dest = SpreadsheetApp.openById(CONFIG.TIMES.id);
+  var sh = dest.getSheetByName(CONFIG.HOURLY.sheet) || dest.insertSheet(CONFIG.HOURLY.sheet);
+  if (old && old.getLastRow() > 1) {
+    var v = old.getRange(1, 1, old.getLastRow(), old.getLastColumn()).getValues();
+    sh.clear();
+    for (var r = 0; r < v.length; r += 10000) sh.getRange(r + 1, 1, Math.min(10000, v.length - r), v[0].length).setValues(v.slice(r, r + 10000));
+    sh.setFrozenRows(1);
+  }
+  props.setProperty('HOURLY_SS_ID', CONFIG.TIMES.id); // the web app follows this property straight away
+  if (old) { try { main.deleteSheet(old); } catch (e) { try { old.clear(); } catch (e2) {} } }
+  try { log_('INFO', 'Heatmap data moved out of the main workbook into the Times_Summary file.'); } catch (e) {}
+}
+
 function buildHourlySummary() {
+  try { moveHourlyOutOfMain_(); } catch (e) { try { log_('WARN', 'Heatmap move skipped: ' + e.message); } catch (e2) {} }
   var settings = getSettings_(), periodMap = buildPeriodMap_(), stationMap = getStationMap_();
   var folder = DriveApp.getFolderById(RAW_FOLDER_ID), it = folder.getFiles();
   var acc = {}, t0 = (typeof EXEC_T0 !== 'undefined' ? EXEC_T0 : Date.now()), files = 0, stopped = false;
