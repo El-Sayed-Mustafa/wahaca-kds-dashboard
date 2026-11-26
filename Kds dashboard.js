@@ -44,7 +44,7 @@ var DASH_DEFS = [
     headers: ['Location','Date','Shift','Period_Week','Period_Week_Order','Period_Week_Label','Day_Name','Day_Order','Shift_Order','Total_Orders','Over_5_Min_Orders','Red Range','Source File ID','Source File Name'],
     rows: ['Period_Week','Location'], cols: ['Day_Name','Shift'], value: 'Red Range', num: 'Over_5_Min_Orders', den: 'Total_Orders',
     slicers: ['Location','Period_Week'],
-    percent: true, strictGreen: true, bandsVer: '3', greenDef: 0.20, yellowDef: 0.20, redDef: 0.25 // same as the web: <20% green, 20-25% amber, 25%+ red
+    percent: true, strictGreen: true, bandsVer: '4', greenDef: 0.15, yellowDef: 0.15, redDef: 0.25 // same as the web: <15% green, 15-25% amber, 25%+ red
   },
   {
     title: 'Red Ticket Dashboard', dataTab: '_RedData', caption: 'Red ticket % by day & shift (volume-weighted)',

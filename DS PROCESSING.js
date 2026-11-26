@@ -1531,7 +1531,7 @@ function pmWriteResult_(ctl, headline, detail, pct) {
 }
 
 function pmPassBand_(pct) {
-  var b = (typeof CONFIG !== 'undefined' && CONFIG.LB_BANDS && CONFIG.LB_BANDS.pass) || { green: 0.15, amber: 0.20 };
+  var b = (typeof CONFIG !== 'undefined' && CONFIG.LB_BANDS && CONFIG.LB_BANDS.pass) || { green: 0.15, amber: 0.25 };
   if (pct < b.green) return { bg: '#e6f4ea', fg: '#137333' };
   if (pct < b.amber) return { bg: '#fef7e0', fg: '#8a5a00' };
   return { bg: '#fce8e6', fg: '#a50e0e' };
