@@ -18,9 +18,9 @@ var RAW_FOLDER_ID   = '1wlNULT0ZGHxpAOEbDDC8hzLax5IItcfo';
 var SPREADSHEET_ID  = '1gMGz9E7IkEXGk8qwyYdAECgoZ1ckSphaYCutWOpG5mE';
 
 var OUTPUT_SPREADSHEETS = {
-  'Red_Ticket_Summary': '1-n1ZJe9Y8Hl3Tvpu7D3LlaWMWcEnR73PVMCWT1pXM2Q',
-  'Times_Summary':      '10A4Kdwuguirbge13msNLm96NQte39wWUrpKGR3iN8PU',
-  'Range_Summary':      '1IGxt4K9QqjpbkYci_aM-Bl0Kc81D_Of-gti8GqAtes4',
+  'Red_Ticket_Summary': '1-AFrADTSaniilQfD1i_S2PoYG5oIl4Z2U2RALukG0AM',
+  'Times_Summary':      '1v3lJggDvvSVKgXUKFEQOL4JUD5tsPvznQlIl8EW0kFs',
+  'Range_Summary':      '1rjrRvExoX5u7RzUt32Zoq3GwyFLm5Y8c9t19Er5CU4o',
   'Range_Check_Detail': '',
   'Unmapped_Stations':  ''
 };
@@ -185,7 +185,7 @@ function onOpen() {
     .addItem('Rebuild All', 'rebuildAll')
     .addItem('Refresh Dashboard Data', 'refreshKdsDashboards')
     .addItem('Build Dashboards', 'buildKdsDashboards')
-    .addItem('Rebuild Heatmap', 'buildHourlySummary')
+    .addItem('Rebuild Heatmap', 'rebuildHeatmap')
     .addSeparator()
     // --- everything else lives here, still one click away ---
     .addSubMenu(ui.createMenu('Advanced')
@@ -773,7 +773,7 @@ function _refreshNewFilesCore() {
     // overwrite the last good summary if it runs out of time mid-pass.
     if (!stopped && props.getProperty('HOURLY_DIRTY') === '1' && props.getProperty('KDS_DIRTY') !== '1') {
       if ((Date.now() - EXEC_T0) < MAX_RUNTIME_MS * 0.35) {
-        try { var hr = buildHourlySummary(); if (hr && hr.complete) { props.deleteProperty('HOURLY_DIRTY'); log_('INFO', 'Heatmap (Hourly_Summary) refreshed.'); } else { log_('INFO', 'Heatmap partial - will finish next run.'); } }
+        try { var hr = buildHourlySummary(); if (hr && hr.complete) { props.deleteProperty('HOURLY_DIRTY'); log_('INFO', 'Heatmap (Hourly_Summary) refreshed.'); } else { log_('INFO', 'Heatmap partial (' + hr.done + ' of ' + hr.of + ' files) - continues next run.'); } }
         catch (e) { log_('WARN', 'Heatmap refresh failed: ' + e.message); }
       } else { log_('INFO', 'Heatmap refresh deferred to next run (low time budget).'); }
     }

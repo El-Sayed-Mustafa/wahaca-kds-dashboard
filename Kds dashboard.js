@@ -40,7 +40,7 @@ var DASH_DAY_IDX = { Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5
 var DASH_DEFS = [
   {
     title: 'Passmaster Range Dashboard', oldTitles: ['Range Dashboard'], dataTab: '_RangeData', caption: 'Passmaster range % by day & shift (volume-weighted)',
-    sourceId: '1IGxt4K9QqjpbkYci_aM-Bl0Kc81D_Of-gti8GqAtes4', sourceSheet: 'Range_Summary',
+    sourceId: '1rjrRvExoX5u7RzUt32Zoq3GwyFLm5Y8c9t19Er5CU4o', sourceSheet: 'Range_Summary',
     headers: ['Location','Date','Shift','Period_Week','Period_Week_Order','Period_Week_Label','Day_Name','Day_Order','Shift_Order','Total_Orders','Over_5_Min_Orders','Red Range','Source File ID','Source File Name'],
     rows: ['Period_Week','Location'], cols: ['Day_Name','Shift'], value: 'Red Range', num: 'Over_5_Min_Orders', den: 'Total_Orders',
     slicers: ['Location','Period_Week'],
@@ -48,7 +48,7 @@ var DASH_DEFS = [
   },
   {
     title: 'Red Ticket Dashboard', dataTab: '_RedData', caption: 'Red ticket % by day & shift (volume-weighted)',
-    sourceId: '1-n1ZJe9Y8Hl3Tvpu7D3LlaWMWcEnR73PVMCWT1pXM2Q', sourceSheet: 'Red_Ticket_Summary',
+    sourceId: '1-AFrADTSaniilQfD1i_S2PoYG5oIl4Z2U2RALukG0AM', sourceSheet: 'Red_Ticket_Summary',
     headers: ['Location','Screen','Date','Shift','Period_Week','Period_Week_Order','Period_Week_Label','Day_Name','Day_Order','Shift_Order','Total_Tickets','Over_Tolerance_Tickets','Red ticket %','Source File ID','Source File Name'],
     rows: ['Period_Week','Location','Screen'], cols: ['Day_Name','Shift'], value: 'Red ticket %', num: 'Over_Tolerance_Tickets', den: 'Total_Tickets',
     slicers: ['Screen','Location','Date','Period_Week'],
@@ -56,7 +56,7 @@ var DASH_DEFS = [
   },
   {
     title: 'Times Dashboard', dataTab: '_TimesData', caption: 'Average duration (mins) by day & shift',
-    sourceId: '10A4Kdwuguirbge13msNLm96NQte39wWUrpKGR3iN8PU', sourceSheet: 'Times_Summary',
+    sourceId: '1v3lJggDvvSVKgXUKFEQOL4JUD5tsPvznQlIl8EW0kFs', sourceSheet: 'Times_Summary',
     headers: ['Location','Screen','Date','Shift','Period_Week','Period_Week_Order','Period_Week_Label','Day_Name','Day_Order','Shift_Order','Average_Duration','Total_Tickets','Source File ID','Source File Name'],
     // Same shape as the other dashboards: Period_Week first in the rows, weekday across the top (Mon-Sun).
     rows: ['Period_Week','Location','Screen'], cols: ['Day_Name','Shift'], value: 'Average_Duration', noTotals: true,

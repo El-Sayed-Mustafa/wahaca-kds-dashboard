@@ -12,9 +12,9 @@
  */
 
 var CONFIG = {
-  TIMES:  { id: '10A4Kdwuguirbge13msNLm96NQte39wWUrpKGR3iN8PU', sheet: 'Times_Summary' },
-  RED:    { id: '1-n1ZJe9Y8Hl3Tvpu7D3LlaWMWcEnR73PVMCWT1pXM2Q', sheet: 'Red_Ticket_Summary' },
-  RANGE:  { id: '1IGxt4K9QqjpbkYci_aM-Bl0Kc81D_Of-gti8GqAtes4', sheet: 'Range_Summary' },
+  TIMES:  { id: '1v3lJggDvvSVKgXUKFEQOL4JUD5tsPvznQlIl8EW0kFs', sheet: 'Times_Summary' },
+  RED:    { id: '1-AFrADTSaniilQfD1i_S2PoYG5oIl4Z2U2RALukG0AM', sheet: 'Red_Ticket_Summary' },
+  RANGE:  { id: '1rjrRvExoX5u7RzUt32Zoq3GwyFLm5Y8c9t19Er5CU4o', sheet: 'Range_Summary' },
   MANUAL: { id: '1gMGz9E7IkEXGk8qwyYdAECgoZ1ckSphaYCutWOpG5mE', sheet: 'Leaderboard_Manual' },
   HOURLY: { id: '1gMGz9E7IkEXGk8qwyYdAECgoZ1ckSphaYCutWOpG5mE', sheet: 'Hourly_Summary' },
   // Site performance status on the Overview — same red-ticket tolerance as the leaderboard bands
@@ -37,15 +37,10 @@ function doGet() {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-// Hourly_Summary can live in its own spreadsheet (keeps the main workbook light).
-// Set once via setupHourlyFile(); falls back to CONFIG.HOURLY.id if not set.
-function hourlyId_() { try { return PropertiesService.getScriptProperties().getProperty('HOURLY_SS_ID') || CONFIG.HOURLY.id; } catch (e) { return CONFIG.HOURLY.id; } }
-function setupHourlyFile() {
-  var ss = SpreadsheetApp.create('KDS Hourly Summary');
-  PropertiesService.getScriptProperties().setProperty('HOURLY_SS_ID', ss.getId());
-  buildHourlySummary(); // writes Hourly_Summary into the new file
-  return { id: ss.getId(), url: ss.getUrl(), note: 'Hourly now lives here. You can delete the old Hourly_Summary tab from the main workbook.' };
-}
+// Hourly_Summary lives in the Times summary file once moveHourlyOutOfMain_ has run (HOURLY_SS_ID set);
+// before that it is still the tab in the main workbook. Routed through CONFIG so that a summary file
+// replaced by a copy (e.g. to change its owner) only needs its id changed in one place.
+function hourlyId_() { try { return PropertiesService.getScriptProperties().getProperty('HOURLY_SS_ID') ? CONFIG.TIMES.id : CONFIG.HOURLY.id; } catch (e) { return CONFIG.TIMES.id; } }
 
 // ---- cache + helpers -----------------------------------------------------
 function cacheGet_(key) { try { var v = CacheService.getScriptCache().get(key); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
@@ -511,20 +506,57 @@ function moveHourlyOutOfMain_() {
   try { log_('INFO', 'Heatmap data moved out of the main workbook into the Times_Summary file.'); } catch (e) {}
 }
 
+// The heatmap re-reads every raw CSV. With ~160 files that is about four minutes on its own - right at
+// the per-run budget - and an unfinished pass used to be thrown away and restarted from scratch, so
+// as the folder grew it could never finish and kept the background chain running. It now resumes:
+// a pass that runs out of time saves its running totals to a scratch tab and the files it has done,
+// and the next run carries on from there. The live Hourly_Summary is only replaced once a pass is
+// complete. If the files change between runs (a new export lands), the pass starts again.
+var HOURLY_PART_SHEET = '_Hourly_Partial', HOURLY_NEXT_SHEET = '_Hourly_Next';
+var HOURLY_HEADER = ['Location', 'Period_Week', 'Period_Week_Order', 'Day_Name', 'Day_Order', 'Hour', 'Total_Tickets', 'Over_Tolerance_Tickets'];
+
+function rebuildHeatmap() {
+  // Menu entry: run in the background chain, which resumes across runs until the pass is complete.
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty('HOURLY_DIRTY', '1');
+  props.deleteProperty('CHAIN_FAILS');
+  scheduleContinuation_(5000);
+  toast_('Heatmap rebuild queued - it runs in the background and may take a few runs (about 10 min).');
+}
+
 function buildHourlySummary() {
   try { moveHourlyOutOfMain_(); } catch (e) { try { log_('WARN', 'Heatmap move skipped: ' + e.message); } catch (e2) {} }
   var settings = getSettings_(), periodMap = buildPeriodMap_(), stationMap = getStationMap_();
-  var folder = DriveApp.getFolderById(RAW_FOLDER_ID), it = folder.getFiles();
-  var acc = {}, t0 = (typeof EXEC_T0 !== 'undefined' ? EXEC_T0 : Date.now()), files = 0, stopped = false;
-  while (it.hasNext()) {
+  var t0 = (typeof EXEC_T0 !== 'undefined' ? EXEC_T0 : Date.now()), props = PropertiesService.getScriptProperties();
+  var ss = SpreadsheetApp.openById(hourlyId_());
+
+  // Stable order plus a signature of the file set, so a resumed pass knows it is still the same job.
+  var list = [], it = DriveApp.getFolderById(RAW_FOLDER_ID).getFiles();
+  while (it.hasNext()) { var f0 = it.next(); if (isCsvFile_(f0)) list.push(f0); }
+  list.sort(function (a, b) { return a.getId() < b.getId() ? -1 : 1; });
+  var sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
+    list.map(function (f) { return f.getId() + ':' + f.getSize() + ':' + f.getLastUpdated().getTime(); }).join('|')));
+
+  var acc = {}, start = 0, state = null;
+  try { state = JSON.parse(props.getProperty('HOURLY_PROGRESS') || 'null'); } catch (e) {}
+  var part = ss.getSheetByName(HOURLY_PART_SHEET);
+  if (state && state.sig === sig && state.done > 0 && part && part.getLastRow() > 1) {
+    part.getRange(2, 1, part.getLastRow() - 1, HOURLY_HEADER.length).getValues().forEach(function (v) {
+      acc[v[0] + '|' + v[1] + '|' + v[4] + '|' + v[5]] = { loc: v[0], pw: v[1], pwOrder: v[2], dayName: v[3], dayOrder: v[4], hour: v[5], total: Number(v[6]) || 0, over: Number(v[7]) || 0 };
+    });
+    start = state.done;
+  }
+
+  var files = 0, stopped = false, k;
+  for (k = start; k < list.length; k++) {
     if (Date.now() - t0 > MAX_RUNTIME_MS) { stopped = true; break; }
-    var file = it.next(); if (!isCsvFile_(file)) continue;
+    var file = list[k];
     var text = file.getBlob().getDataAsString('UTF-8'); if (text && text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    var data = Utilities.parseCsv(text); if (!data || data.length < 2) continue;
+    var data = Utilities.parseCsv(text); if (!data || data.length < 2) { files++; continue; }
     var idx = buildHeaderIndex_(data[0]);
     var cLoc = getCol_(idx, 'Location'), cStation = getCol_(idx, 'Station'), cFired = getCol_(idx, 'Fired Date'), cFulf = getCol_(idx, 'Fulfilled Date');
     var cTable = getCol_(idx, 'Table');
-    if (cLoc < 0 || cStation < 0 || cFired < 0 || cFulf < 0) continue;
+    if (cLoc < 0 || cStation < 0 || cFired < 0 || cFulf < 0) { files++; continue; }
     for (var r = 1; r < data.length; r++) {
       var row = data[r]; if (!row || !row.length) continue;
       var location = (row[cLoc] || '').toString().trim(); if (!location) continue;
@@ -549,16 +581,42 @@ function buildHourlySummary() {
     }
     files++;
   }
-  var ss = SpreadsheetApp.openById(hourlyId_());
-  var sh = ss.getSheetByName(CONFIG.HOURLY.sheet) || ss.insertSheet(CONFIG.HOURLY.sheet);
-  var hadData = sh.getLastRow() > 1;
-  // If we ran out of time mid-pass AND a good summary already exists, keep it rather than overwrite with a partial one.
-  if (stopped && hadData) { return { files: files, rows: null, stopped: true, complete: false }; }
-  sh.clear();
-  var header = ['Location', 'Period_Week', 'Period_Week_Order', 'Day_Name', 'Day_Order', 'Hour', 'Total_Tickets', 'Over_Tolerance_Tickets'];
-  var rows = [header];
-  Object.keys(acc).forEach(function (k) { var a = acc[k]; rows.push([a.loc, a.pw, a.pwOrder, a.dayName, a.dayOrder, a.hour, a.total, a.over]); });
-  sh.getRange(1, 1, rows.length, header.length).setValues(rows);
-  sh.setFrozenRows(1);
-  return { files: files, rows: rows.length - 1, stopped: stopped, complete: !stopped };
+
+  var rows = Object.keys(acc).map(function (kk) { var a = acc[kk]; return [a.loc, a.pw, a.pwOrder, a.dayName, a.dayOrder, a.hour, a.total, a.over]; });
+  if (stopped) {
+    // Save the running totals and where we got to; the live heatmap is left as it was.
+    part = part || ss.insertSheet(HOURLY_PART_SHEET);
+    hourlyRetry_(function () { part.clear(); });
+    hourlyWrite_(part, rows);
+    try { part.hideSheet(); } catch (e) {}
+    props.setProperty('HOURLY_PROGRESS', JSON.stringify({ sig: sig, done: k }));
+    return { files: files, done: k, of: list.length, rows: null, stopped: true, complete: false };
+  }
+
+  // Write the new summary beside the live one and swap only once it is complete: a write that fails
+  // part-way (Sheets does throw "Service Spreadsheets failed" on big writes) never blanks the heatmap.
+  var next = ss.getSheetByName(HOURLY_NEXT_SHEET) || ss.insertSheet(HOURLY_NEXT_SHEET);
+  hourlyRetry_(function () { next.clear(); });
+  hourlyWrite_(next, rows);
+  next.setFrozenRows(1);
+  var live = ss.getSheetByName(CONFIG.HOURLY.sheet);
+  if (live) ss.deleteSheet(live);
+  next.setName(CONFIG.HOURLY.sheet);
+  props.deleteProperty('HOURLY_PROGRESS');
+  if (part) { try { part.clear(); } catch (e) {} }
+  return { files: files, done: list.length, of: list.length, rows: rows.length, stopped: false, complete: true };
+}
+function hourlyWrite_(sh, rows) {
+  hourlyRetry_(function () { sh.getRange(1, 1, 1, HOURLY_HEADER.length).setValues([HOURLY_HEADER]); });
+  for (var r = 0; r < rows.length; r += 5000) {
+    var b = rows.slice(r, r + 5000), at = r + 2;
+    hourlyRetry_(function () { sh.getRange(at, 1, b.length, HOURLY_HEADER.length).setValues(b); });
+  }
+}
+// Rewriting the same range is safe to repeat, so a transient Sheets error just gets another go.
+function hourlyRetry_(fn) {
+  for (var attempt = 1; ; attempt++) {
+    try { return fn(); }
+    catch (e) { if (attempt >= 3) throw e; Utilities.sleep(2000 * attempt); }
+  }
 }
