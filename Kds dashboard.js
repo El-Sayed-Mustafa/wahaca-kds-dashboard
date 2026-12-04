@@ -131,9 +131,13 @@ function dbBuildOne_(def) {
 
     // Fresh dashboard tab.
     (def.oldTitles || []).forEach(function (t) { var o = ss.getSheetByName(t); if (o) ss.deleteSheet(o); }); // remove stale tabs after a rename
-    var old = ss.getSheetByName(def.title);
-    if (old) ss.deleteSheet(old);
-    var dash = ss.insertSheet(def.title);
+    // Rebuild the existing tab IN PLACE. Deleting it and inserting a new one makes Sheets recalculate
+    // the whole workbook (three pivots over tens of thousands of rows), which ran past the service
+    // timeout and killed the run right after the delete - leaving a blank tab under the same name
+    // that the next refresh then dropped a bare pivot onto (no title, no colour cells, all red).
+    var dash = ss.getSheetByName(def.title);
+    if (dash) dbWipeTab_(dash);
+    else dash = ss.insertSheet(def.title); // first build only
 
     if (def.percent || def.bands) dbWriteColourControl_(dash, def);
 
@@ -156,6 +160,7 @@ function dbRefreshOne_(ss, def) {
   try {
     var dash = ss.getSheetByName(def.title), ds = ss.getSheetByName(def.dataTab);
     if (!dash || !ds) return dbBuildOne_(def); // not built yet -> full build
+    if (!dbLooksBuilt_(dash, def)) { dbLog_(def.title + ' was missing its header, colour cells or slicers - rebuilding it.'); return dbBuildOne_(def); }
 
     var count = dbWriteSnapshot_(ss, def);
     if (!count) { dbLog_('No data in ' + def.sourceSheet + '; skipping ' + def.title + '.'); return null; }
@@ -176,6 +181,19 @@ function dbRefreshOne_(ss, def) {
     dbLog_('Refreshed ' + def.title + ' (' + count + ' rows).');
     return def.title;
   } catch (e) { dbLog_('Failed to refresh ' + def.title + ': ' + e.message); return null; }
+}
+
+// A refresh only re-points the pivot; the title, colour cells (B2/B4) and slicers are made by a full
+// build. If the tab was deleted and a blank one made under the same name, a refresh would drop the
+// pivot onto it with empty B2/B4, so every cell compares against 0 and turns red. Check the tab still
+// has what the build makes, and rebuild it when it doesn't.
+function dbLooksBuilt_(dash, def) {
+  try {
+    if (!dash.getSlicers().length) return false;
+    if ((def.percent || def.bands) && !/^Colours/.test(String(dash.getRange('A1').getValue()))) return false;
+    if ((def.percent || def.bands) && dash.getRange('B4').getValue() === '') return false;
+    return true;
+  } catch (e) { return true; } // if the check itself fails, leave the tab alone
 }
 
 /* ============================== SNAPSHOT (data tab sized exactly to the data) ============================== */
@@ -235,6 +253,15 @@ function dbMakePivot_(dash, ds, def) {
     pivot.addPivotValue(dbCol_(def, def.value), SpreadsheetApp.PivotTableSummarizeFunction.AVERAGE);
   }
   return pivot;
+}
+
+function dbWipeTab_(dash) {
+  dbDropPivots_(dash);
+  dash.getSlicers().forEach(function (sl) { try { sl.remove(); } catch (e) {} });
+  try { dash.setConditionalFormatRules([]); } catch (e) {}
+  try { dash.getRange(1, 1, dash.getMaxRows(), dash.getMaxColumns()).breakApart(); } catch (e) {}
+  dash.clear();
+  try { dash.setFrozenRows(0); dash.setFrozenColumns(0); } catch (e) {}
 }
 
 function dbDropPivots_(dash) {
